@@ -203,16 +203,42 @@ async function auditLog(
 // Database Access Helpers (Firestore / TestStore)
 // -------------------------------------------------------------
 
-async function getCollectionDocs(grant: AssistantGrant, collectionName: AgentCollection): Promise<any[]> {
+async function getCollectionDocs(
+  grant: AssistantGrant,
+  collectionName: AgentCollection,
+  opts?: { updatedAfter?: string | null },
+): Promise<any[]> {
+  const updatedAfter = opts?.updatedAfter || null;
   if (testStore.enabled) {
     const rows = Array.from(testStoreCollection(collectionName).values())
-      .filter((item) => item.user_id === grant.userId);
+      .filter((item) => item.user_id === grant.userId)
+      .filter((item) => !updatedAfter || String(item.updated_at || "") > updatedAfter);
     return rows.map((item) => shapeCollectionDoc(collectionName, item));
   }
 
-  const snapshot = await adminDb().collection(`users/${grant.userId}/${collectionName}`).limit(1000).get();
+  // With `updatedAfter`, the filter is pushed into the Firestore query itself
+  // so a list call reads only the documents that changed. A full collection
+  // scan on every list call burns the project's free daily read quota
+  // (root cause of the 2026-12-02 quota exhaustion).
+  const collection = adminDb().collection(`users/${grant.userId}/${collectionName}`);
+  const query = updatedAfter ? collection.where("updated_at", ">", updatedAfter) : collection;
+  const snapshot = await query.limit(1000).get();
   const rows = snapshot.docs.map((d) => ({ id: d.id, ...d.data() }));
   return rows.map((item) => shapeCollectionDoc(collectionName, item));
+}
+
+/**
+ * Parse the optional `updated_after` list filter. Returns a canonical ISO
+ * string, or null when the parameter is absent or invalid — an invalid value
+ * is ignored (full list) rather than failing the request, so existing
+ * clients keep working unchanged.
+ */
+function parseUpdatedAfter(query: any): string | null {
+  const raw = query?.updated_after;
+  if (typeof raw !== "string" || !raw.trim()) return null;
+  const parsed = Date.parse(raw);
+  if (Number.isNaN(parsed)) return null;
+  return new Date(parsed).toISOString();
 }
 
 async function getDocById(grant: AssistantGrant, collectionName: AgentCollection, id: string): Promise<any | null> {
@@ -348,8 +374,15 @@ async function handleGetTasks(grant: AssistantGrant, query: any, req: any, res: 
     return sendError(res, 429, "QUOTA_EXCEEDED", "Firestore daily quota exceeded; backing off automatically.");
   }
   const hasLive = Boolean(live && Array.isArray(live.tasks));
+  const updatedAfter = parseUpdatedAfter(query);
   const [allTasks, allContacts] = await Promise.all([
-    hasLive ? Promise.resolve(live.tasks) : getCollectionDocs(grant, "tasks"),
+    hasLive
+      ? Promise.resolve(
+          updatedAfter
+            ? live.tasks.filter((t: any) => String(t?.updated_at || "") > updatedAfter)
+            : live.tasks,
+        )
+      : getCollectionDocs(grant, "tasks", { updatedAfter }),
     hasLive && Array.isArray(live.contacts) ? Promise.resolve(live.contacts) : getCollectionDocs(grant, "contacts"),
   ]);
   const userTimeZone = query.time_zone === undefined ? undefined : normalizeTimeZone(query.time_zone);
@@ -795,6 +828,21 @@ async function handleReopenTask(grant: AssistantGrant, taskId: string, res: any)
 // -------------------------------------------------------------
 
 async function handleGetFolders(grant: AssistantGrant, query: any, res: any) {
+  const updatedAfter = parseUpdatedAfter(query);
+  if (updatedAfter) {
+    // Incremental mode: only folders changed since the watermark. The tasks
+    // fetch that powers `task_count` is skipped on purpose — it would read
+    // the whole tasks collection and defeat the quota saving — so
+    // `task_count` is null in this mode. Clients that need counts call
+    // without `updated_after` and get the full enriched list, as before.
+    const folders = await getCollectionDocs(grant, "folders", { updatedAfter });
+    const enriched = folders.map((f) => ({ ...f, task_count: null as number | null }));
+    enriched.sort((a, b) => (a.position ?? 0) - (b.position ?? 0));
+    const page = Number(query.page || 1);
+    const pageSize = Number(query.page_size || 50);
+    return sendJson(res, 200, paginateList(enriched, page, pageSize));
+  }
+
   const [folders, tasks] = await Promise.all([
     getCollectionDocs(grant, "folders"),
     getCollectionDocs(grant, "tasks"),
