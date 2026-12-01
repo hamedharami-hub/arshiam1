@@ -1,30 +1,31 @@
-# ARSHNAZ release allowlist — the app changes that ship.
-#
-# `scripts/release.sh deploy` commits exactly these paths (in their own commit,
-# tagged), then pushes main. Everything else that happens to be dirty in the
-# working tree — for example the in-progress api/ agent work — is left untouched
-# and never ships.
-#
-# Keep this list exact: deploy refuses to run if a listed file has no change, or
-# if the staged set is not byte-for-byte this list.
-#
-# --- bug 1: global search waited ~6s on a cold live listener -----------------
-frontend/src/components/CommandPalette.tsx
-frontend/src/components/CommandPalette.test.tsx
-frontend/src/lib/firebaseStore.ts
-frontend/src/lib/firestoreLive.ts
-frontend/src/lib/firestoreLive.test.ts
+# ARSHNAZ release allowlist — Release 2 (2026-12-01): Agent API completion package.
+# Ships the previously-uncommitted agent API / contacts / habits-steps-tags work
+# (snapshot 4f2fca1) plus the API completion (b6a8370): calendar event GET/DELETE,
+# archived status, OpenAPI for deletes+contacts+assignment, parent_id/assignee.
+# Bug-fix release shipped separately first (3ae797e). README.md deliberately excluded.
 
-# --- bug 2: the floating "+" opened a task that was not in the folder --------
-# The first write now carries the page context, and leaving the page no longer
-# deletes the task the user just titled.
+api/_lib/agentApi.ts
+api/_lib/assistantAccess.ts
+api/_lib/response.ts
+api/_lib/taskInput.ts
+api/agentApi.bridge.test.ts
+api/agentApi.completion.test.ts
+api/agentApi.habits.test.ts
+api/agentApi.plan.test.ts
+api/agentSchema.test.ts
+frontend/public/agent-openapi.json
 frontend/src/components/TaskDetail.tsx
-frontend/src/pages/NewTaskView.tsx
+frontend/src/components/task-detail/TaskMetaBar.tsx
+frontend/src/layouts/AppLayout.tsx
+frontend/src/lib/firestoreDataService.ts
+frontend/src/lib/planCascade.ts
+frontend/src/lib/recurringTaskService.ts
+frontend/src/lib/taskContactService.ts
+frontend/src/lib/taskDeadline.ts
+frontend/src/lib/taskDraft.ts
+frontend/src/lib/taskDuplicateService.ts
+frontend/src/lib/taskTypes.ts
 frontend/src/pages/NewTaskView.folderContext.test.tsx
-
-# The inline "+" path (QuickAddTask) is unchanged; this test pins it.
-frontend/src/components/QuickAddTask.test.tsx
-
-# --- bug 3: day/time was dropped when a repeat was chosen --------------------
-frontend/src/components/QuickAddTask.tsx
-frontend/src/lib/taskScheduleAdapters.test.ts
+frontend/src/pages/settings/AssistantAccessSettings.tsx
+package-lock.json
+package.json
