@@ -18,9 +18,9 @@ export function childLevel(h: Horizon, s: TimeSettings): Horizon | null {
   return i >= 0 && i < l.length - 1 ? l[i + 1] : null;
 }
 
-export const isClosed = (t: Partial<Task>) => !!t.completed || t.status === "done" || t.status === "wont_do";
+export const isClosed = (t: Partial<Task>) => !!t.completed || t.status === "done" || t.status === "wont_do" || t.status === "archived";
 /** Actually finished (a set-aside "won't do" task is closed but never counts as done). */
-export const isDone = (t: Partial<Task>) => t.status !== "wont_do" && (!!t.completed || t.status === "done");
+export const isDone = (t: Partial<Task>) => t.status !== "wont_do" && t.status !== "archived" && (!!t.completed || t.status === "done");
 
 /** The plan period of the task's single schedule (a dated task occupies its day). */
 export function planOf(t: Partial<Task>, s: TimeSettings): Period | null {

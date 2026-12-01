@@ -5,6 +5,7 @@ import { buildTaskChildrenMap } from "@/features/tasks/taskTree";
 import { getTaskNotes, createTaskNote } from "./taskNotesService";
 import { listAttachments, listQueued, enqueueAttachment } from "./attachmentUpload";
 import { persistTaskTagChange } from "./taskTagService";
+import { persistTaskContactAssign } from "./taskContactService";
 import { getTaskKnowledgeLinks, linkTaskKnowledge } from "./taskKnowledgeService";
 import { logTaskActivity } from "./taskActivity";
 import type { Task } from "./taskTypes";
@@ -56,6 +57,13 @@ export async function duplicateTaskCascade(
       title: options?.newTitle ?? `${task.title} (کپی)`,
       completed: false,
       status: "todo",
+      waiting_reason: null,
+      bot_run_status: task.bot_exec_mode ? "idle" : null,
+      bot_last_run_at: null,
+      bot_last_run_id: null,
+      bot_last_summary: null,
+      bot_last_error: null,
+      bot_thread_id: null,
       created_at: now,
       updated_at: now,
     };
@@ -117,6 +125,13 @@ export async function duplicateTaskCascade(
           title: child.title,
           completed: false,
           status: "todo",
+          waiting_reason: null,
+          bot_run_status: child.bot_exec_mode ? "idle" : null,
+          bot_last_run_at: null,
+          bot_last_run_id: null,
+          bot_last_summary: null,
+          bot_last_error: null,
+          bot_thread_id: null,
           created_at: new Date().toISOString(),
           updated_at: new Date().toISOString(),
         };
@@ -242,6 +257,21 @@ export async function duplicateTaskCascade(
         }
       } catch (tagErr) {
         console.warn("[TaskDuplicate] Tag copy error for task:", oldId, tagErr);
+      }
+
+      // 3c2. Contacts / Bot connector assignment
+      try {
+        const { data: contactLinks } = await firebaseStore
+          .from("task_contacts")
+          .select("*")
+          .eq("task_id", oldId);
+        const origTask = oldId === task.id ? task : (allTasks || []).find((x) => x.id === oldId);
+        const assignedCid = (Array.isArray(contactLinks) && contactLinks[0]?.contact_id) || origTask?.assignee_contact_id || null;
+        if (assignedCid) {
+          await persistTaskContactAssign(userId, newMappedId, assignedCid).catch((e) => console.warn(e));
+        }
+      } catch (ctErr) {
+        console.warn("[TaskDuplicate] Contact copy error for task:", oldId, ctErr);
       }
 
       // 3d. Knowledge Links

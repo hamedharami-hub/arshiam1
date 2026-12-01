@@ -3,7 +3,7 @@ export class InvalidTaskInputError extends Error {
   constructor(message: string) { super(message); this.name = "InvalidTaskInputError"; }
 }
 
-const statuses = new Set(["todo", "in_progress", "waiting", "done", "wont_do"]);
+const statuses = new Set(["todo", "in_progress", "waiting", "done", "wont_do", "archived"]);
 
 function isCalendarDate(value: unknown): value is string {
   if (typeof value !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(value)) return false;

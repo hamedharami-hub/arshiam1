@@ -2,15 +2,15 @@ import React, { useEffect, useRef, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Switch } from "@/components/ui/switch";
-import { Folder as FolderIcon, Tag as TagIcon, Ban, Plus, Check, Pin, CalendarDays, CalendarRange, Target, Flag, X, Inbox } from "lucide-react";
+import { Folder as FolderIcon, Tag as TagIcon, Ban, Plus, Check, Pin, CalendarDays, CalendarRange, Target, Flag, X, Inbox, Bot, User } from "lucide-react";
 import { PriorityFlag } from "@/components/PriorityFlag";
 import { normalizeTaskPriority, PRIORITY_META, PRIORITY_ORDER, type Priority } from "@/lib/priority";
 import { TIME_HORIZONS, type GoalKanban } from "@/lib/kanbanGoals";
-import type { Task } from "@/lib/taskTypes";
+import type { ContactItem, Task } from "@/lib/taskTypes";
 import { TaskScheduleBody } from "./TaskSchedulingSheet";
 import { MetaTile } from "./MetaTile";
 
-export type TaskMetaPanel = "folder" | "goal" | "schedule" | "plan" | "priority" | "tags";
+export type TaskMetaPanel = "folder" | "goal" | "schedule" | "plan" | "priority" | "tags" | "contacts";
 
 export interface TaskMetaBarProps {
   t: Task;
@@ -45,6 +45,10 @@ export interface TaskMetaBarProps {
   newTagColor: string;
   setNewTagColor: (v: string) => void;
   TAG_COLORS: string[];
+  contacts?: ContactItem[];
+  assignedContactId?: string | null;
+  assignContact?: (contactId: string | null) => void | Promise<unknown>;
+  createContactAndAssign?: (displayName: string) => Promise<unknown>;
 }
 
 const optionClass = (active: boolean) =>
@@ -87,9 +91,14 @@ export function TaskMetaBar(props: TaskMetaBarProps) {
     taskTagIds, tags, toggleTag, createTagAndAssign, createFolderAndAssign, save, postpone, T,
     showFolderCreate, setShowFolderCreate, newFolderName, setNewFolderName, newFolderColor, setNewFolderColor,
     showTagCreate, setShowTagCreate, newTagName, setNewTagName, newTagColor, setNewTagColor, TAG_COLORS,
+    contacts = [], assignedContactId, assignContact, createContactAndAssign,
   } = props;
   const panelRef = useRef<HTMLDivElement>(null);
+  const [showContactCreate, setShowContactCreate] = useState(false);
+  const [newContactName, setNewContactName] = useState("");
   const selectedTags = tags.filter((tg) => taskTagIds.includes(tg.id));
+  const activeContactId = assignedContactId !== undefined ? assignedContactId : (t.assignee_contact_id ?? null);
+  const assignedContact = contacts.find((c) => c.id === activeContactId) ?? null;
   const priorityMeta = PRIORITY_META[normalizeTaskPriority(t.priority)];
   const toggle = (p: TaskMetaPanel) => setPanel(panel === p ? null : p);
 
@@ -147,6 +156,7 @@ export function TaskMetaBar(props: TaskMetaBarProps) {
     plan: T("زمان", "When"),
     priority: T("اولویت", "Priority"),
     tags: T("برچسب", "Tags"),
+    contacts: T("مسئول و ربات", "Assignee & Bot"),
   };
 
   const folderPanel = (
@@ -258,6 +268,88 @@ export function TaskMetaBar(props: TaskMetaBarProps) {
     </div>
   );
 
+  const contactsPanel = (
+    <div className="max-h-[min(55dvh,24rem)] space-y-1 overflow-y-auto overscroll-contain" data-testid="task-contacts-panel">
+      {createContactAndAssign && !showContactCreate && (
+        <button type="button" onClick={() => setShowContactCreate(true)} className={`${optionClass(false)} text-muted-foreground`} data-testid="task-contact-new">
+          <Plus className="h-4 w-4" /> {T("مخاطب انسانی تازه", "New contact")}
+        </button>
+      )}
+      {createContactAndAssign && showContactCreate && (
+        <CreateRow
+          value={newContactName}
+          onChange={setNewContactName}
+          placeholder={T("نام مخاطب…", "Contact name…")}
+          onSubmit={async () => {
+            const clean = newContactName.trim();
+            if (!clean) return;
+            await createContactAndAssign(clean);
+            setNewContactName("");
+            setShowContactCreate(false);
+            setPanel(null);
+          }}
+          onCancel={() => { setShowContactCreate(false); setNewContactName(""); }}
+          color="#0ea5e9"
+          colors={[]}
+          onColor={() => {}}
+          swatch="dot"
+          testid="task-contact-create"
+        />
+      )}
+      <button
+        type="button"
+        disabled={!canEdit || !assignContact}
+        onClick={async () => { await assignContact?.(null); setPanel(null); }}
+        className={optionClass(!activeContactId)}
+        aria-pressed={!activeContactId}
+        data-testid="task-contact-none"
+      >
+        <Ban className="h-4 w-4 shrink-0 text-muted-foreground" />
+        <span className="flex-1">{T("بدون مسئول مشخص", "Unassigned")}</span>
+        {!activeContactId && <Check className="h-4 w-4 shrink-0" />}
+      </button>
+      {contacts.length === 0 && (
+        <p className="px-2.5 py-1.5 text-xs text-muted-foreground">
+          {T("هنوز مخاطب یا رباتی همگام‌سازی نشده است.", "No contacts or bots synced yet.")}
+        </p>
+      )}
+      {contacts.map((ct) => {
+        const active = activeContactId === ct.id;
+        const isBot = ct.kind === "bot" || Boolean(ct.bot_id);
+        return (
+          <button
+            key={ct.id}
+            type="button"
+            disabled={!canEdit || !assignContact}
+            onClick={async () => { await assignContact?.(active ? null : ct.id); setPanel(null); }}
+            className={optionClass(active)}
+            aria-pressed={active}
+            data-testid={`task-contact-option-${ct.id}`}
+          >
+            <span
+              className="grid h-6 w-6 shrink-0 place-items-center rounded-full text-xs"
+              style={{ background: ct.color ? `${ct.color}22` : undefined, color: ct.color || undefined }}
+            >
+              {ct.icon || (isBot ? "🤖" : "👤")}
+            </span>
+            <span className="min-w-0 flex-1 text-start">
+              <span className="flex items-center gap-1.5 truncate font-medium">
+                <bdi>{ct.display_name}</bdi>
+                {isBot && (
+                  <span className="rounded bg-primary/10 px-1.5 py-0.5 text-[10px] font-medium text-primary">
+                    {ct.auto_complete !== false ? T("ربات · تیک خودکار", "Bot · auto-tick") : T("ربات", "Bot")}
+                  </span>
+                )}
+              </span>
+              {ct.role && <span className="block truncate text-[11px] text-muted-foreground">{ct.role}</span>}
+            </span>
+            {active && <Check className="h-4 w-4 shrink-0" />}
+          </button>
+        );
+      })}
+    </div>
+  );
+
   // The When panel decides when it is done (choosing a day closes it; time, repeat and
   // reminder edits keep it open until the check button is pressed).
   const schedulePanelSave = (patch: Partial<Task>) => save(patch);
@@ -267,6 +359,7 @@ export function TaskMetaBar(props: TaskMetaBarProps) {
     : panel === "goal" ? goalPanel
     : panel === "priority" ? priorityPanel
     : panel === "tags" ? tagsPanel
+    : panel === "contacts" ? contactsPanel
     : panel === "plan" ? <TaskScheduleBody t={t} canEdit={canEdit} save={schedulePanelSave} postpone={postponeAndClose} T={T} isEn={isEn} onDone={() => setPanel(null)} />
     : panel === "schedule" ? <TaskScheduleBody t={t} canEdit={canEdit} save={schedulePanelSave} postpone={postponeAndClose} T={T} isEn={isEn} onDone={() => setPanel(null)} />
     : null;
@@ -276,6 +369,20 @@ export function TaskMetaBar(props: TaskMetaBarProps) {
       <div ref={metaStripRef} className={`-mx-0.5 flex items-center gap-0.5 overflow-x-auto no-scrollbar ${metaStripFade}`} role="toolbar" aria-label={T("ویژگی‌های تسک", "Task properties")}>
         <MetaTile icon={CalendarDays} label={T("زمان", "When")} value={scheduleLabel} active={isScheduled} open={panel === "schedule"}
           activeClassName="!text-primary" disabled={!canEdit} aria-expanded={panel === "schedule"} onClick={() => toggle("schedule")} data-testid="task-meta-schedule" />
+        {(assignContact || contacts.length > 0) && (
+          <MetaTile
+            icon={assignedContact?.kind === "bot" ? Bot : User}
+            label={T("مسئول", "Assignee")}
+            value={assignedContact ? `${assignedContact.icon ? `${assignedContact.icon} ` : ""}${assignedContact.display_name}` : null}
+            active={Boolean(assignedContact)}
+            open={panel === "contacts"}
+            iconStyle={assignedContact?.color ? { color: assignedContact.color } : undefined}
+            disabled={!canEdit}
+            aria-expanded={panel === "contacts"}
+            onClick={() => toggle("contacts")}
+            data-testid="task-meta-contacts"
+          />
+        )}
         <MetaTile leading={<PriorityFlag priority={t.priority} />} label={T("اولویت", "Priority")}
           value={t.priority !== "none" ? T(priorityMeta.label, priorityMeta.labelEn) : null} active={t.priority !== "none"} open={panel === "priority"}
           className={t.priority === "none" ? "[&_svg]:opacity-60" : ""}
@@ -305,6 +412,7 @@ export function TaskMetaBar(props: TaskMetaBarProps) {
               {panel === "plan" && <CalendarRange className="h-3.5 w-3.5" />}
               {panel === "priority" && <Flag className="h-3.5 w-3.5" />}
               {panel === "tags" && <TagIcon className="h-3.5 w-3.5" />}
+              {panel === "contacts" && <Bot className="h-3.5 w-3.5" />}
               {titles[panel]}
             </span>
             <button type="button" onClick={() => setPanel(null)} className="grid h-6 w-6 place-items-center rounded-md text-muted-foreground hover:bg-muted hover:text-foreground"

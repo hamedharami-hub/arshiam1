@@ -6,6 +6,7 @@ export const EDITABLE_TASK_FIELDS: (keyof Task)[] = [
   "is_avoidance", "location", "bucket_kind",
   "bucket_calendar", "bucket_anchor",
   "planning_horizon", "planning_start", "planning_end", "planning_calendar",
+  "assignee_contact_id", "bot_exec_mode", "bot_auto_complete", "bot_run_status", "bot_last_error",
 ];
 
 export function taskPatch(current: Task, saved: Task): Partial<Task> {

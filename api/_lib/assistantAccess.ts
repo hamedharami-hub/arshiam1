@@ -19,6 +19,14 @@ export const ASSISTANT_SCOPES = [
   "notes:update",
   "diary:read",
   "diary:write",
+  "habits:read",
+  "habits:write",
+  "checkins:read",
+  "checkins:write",
+  "mind:read",
+  "mind:write",
+  "focus:read",
+  "focus:write",
   // Legacy / granular scopes:
   "tasks:create",
   "tasks:update",
@@ -43,6 +51,21 @@ export const testStore = {
   tasks: new Map<string, any>(),
   folders: new Map<string, any>(),
   notes: new Map<string, any>(),
+  habits: new Map<string, any>(),
+  /** Daily check-ins keyed by their date (`YYYY-MM-DD`). */
+  checkins: new Map<string, any>(),
+  mindGoals: new Map<string, any>(),
+  /** Per-user `mind_settings` documents; the values document uses id `values`. */
+  mindSettings: new Map<string, any>(),
+  /** Focus / Pomodoro sessions (`pomodoro_sessions`). */
+  pomodoroSessions: new Map<string, any>(),
+  tags: new Map<string, any>(),
+  taskTags: new Map<string, any>(),
+  contacts: new Map<string, any>(),
+  taskContacts: new Map<string, any>(),
+  folderColumns: new Map<string, any>(),
+  taskStepLists: new Map<string, any>(),
+  taskSteps: new Map<string, any>(),
   audit: [] as any[],
   reset() {
     this.grants.clear();
@@ -51,6 +74,18 @@ export const testStore = {
     this.tasks.clear();
     this.folders.clear();
     this.notes.clear();
+    this.habits.clear();
+    this.checkins.clear();
+    this.mindGoals.clear();
+    this.mindSettings.clear();
+    this.pomodoroSessions.clear();
+    this.tags.clear();
+    this.taskTags.clear();
+    this.contacts.clear();
+    this.taskContacts.clear();
+    this.folderColumns.clear();
+    this.taskStepLists.clear();
+    this.taskSteps.clear();
     this.audit = [];
   },
 };
@@ -172,6 +207,32 @@ export function grantAllows(
     return true;
   }
 
+  // habits:write implies habits:read
+  if (grant.scopes.includes("habits:write") && scope === "habits:read") {
+    return true;
+  }
+
+  // checkins:write implies checkins:read
+  if (grant.scopes.includes("checkins:write") && scope === "checkins:read") {
+    return true;
+  }
+
+  // mind:write implies mind:read
+  if (grant.scopes.includes("mind:write") && scope === "mind:read") {
+    return true;
+  }
+
+  // focus:write implies focus:read; tasks scopes also cover focus for backward compatibility
+  if (grant.scopes.includes("focus:write") && scope === "focus:read") {
+    return true;
+  }
+  if (grant.scopes.includes("tasks:write") && (scope === "focus:read" || scope === "focus:write")) {
+    return true;
+  }
+  if (grant.scopes.includes("tasks:read") && scope === "focus:read") {
+    return true;
+  }
+
   return false;
 }
 
@@ -219,8 +280,20 @@ export async function listGrants(userId: string): Promise<AssistantGrant[]> {
     .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
 }
 
+const GRANT_CACHE_TTL_MS = 5 * 60_000;
+const GRANT_USAGE_THROTTLE_MS = 15 * 60_000;
+const AUTH_QUOTA_BACKOFF_MS = 60_000;
+const grantAuthCache = new Map<string, { grant: AssistantGrant; cachedAt: number }>();
+const grantUsageLastWritten = new Map<string, number>();
+let authQuotaBackoffUntil = 0;
+
 export async function revokeGrant(userId: string, grantId: string): Promise<boolean> {
   const now = new Date().toISOString();
+  for (const [h, entry] of grantAuthCache.entries()) {
+    if (entry.grant.id === grantId && entry.grant.userId === userId) {
+      grantAuthCache.delete(h);
+    }
+  }
   if (testStore.enabled) {
     const grant = testStore.grants.get(grantId);
     if (!grant || grant.userId !== userId) return false;
@@ -236,7 +309,8 @@ export async function revokeGrant(userId: string, grantId: string): Promise<bool
 }
 
 export async function recordGrantUsage(grant: AssistantGrant): Promise<void> {
-  const now = new Date().toISOString();
+  const nowMs = Date.now();
+  const now = new Date(nowMs).toISOString();
   grant.lastUsedAt = now;
 
   if (testStore.enabled) {
@@ -244,6 +318,10 @@ export async function recordGrantUsage(grant: AssistantGrant): Promise<void> {
     if (stored) stored.lastUsedAt = now;
     return;
   }
+
+  const prevWrite = grantUsageLastWritten.get(grant.id) ?? 0;
+  if (nowMs - prevWrite < GRANT_USAGE_THROTTLE_MS) return;
+  grantUsageLastWritten.set(grant.id, nowMs);
 
   try {
     const ref = adminDb().doc(`users/${grant.userId}/assistant_grants/${grant.id}`);
@@ -292,18 +370,56 @@ export async function authenticateAssistant(
     return grant;
   }
 
-  const db = adminDb();
-  const index = await db.doc(`assistant_token_index/${hash}`).get();
-  if (!index.exists) {
-    sendError(res, 401, "UNAUTHORIZED", "Invalid assistant token.");
+  const cached = grantAuthCache.get(hash);
+  if (cached && Date.now() - cached.cachedAt < GRANT_CACHE_TTL_MS) {
+    const grant = cached.grant;
+    if (!grantIsActive(grant.userId, grant)) {
+      grantAuthCache.delete(hash);
+      sendError(res, 401, "UNAUTHORIZED", "Assistant access has expired or been revoked.");
+      return null;
+    }
+    if (scope && !grantAllows(grant.userId, grant, scope)) {
+      sendError(res, 403, "FORBIDDEN", `Assistant access lacks ${scope}.`);
+      return null;
+    }
+    void recordGrantUsage(grant);
+    return grant;
+  }
+
+  if (Date.now() < authQuotaBackoffUntil) {
+    sendError(res, 429, "QUOTA_EXCEEDED", "Firestore daily quota exceeded; backing off automatically.");
     return null;
   }
-  const { userId, grantId } = index.data()!;
-  const grantDoc = await db.doc(`users/${userId}/assistant_grants/${grantId}`).get();
+
+  const db = adminDb();
+  let index;
+  let grantDoc;
+  try {
+    index = await db.doc(`assistant_token_index/${hash}`).get();
+    if (!index.exists) {
+      sendError(res, 401, "UNAUTHORIZED", "Invalid assistant token.");
+      return null;
+    }
+    const { userId, grantId } = index.data()!;
+    grantDoc = await db.doc(`users/${userId}/assistant_grants/${grantId}`).get();
+    authQuotaBackoffUntil = 0;
+  } catch (err: any) {
+    if (err?.code === 8 || /RESOURCE_EXHAUSTED|Quota exceeded/i.test(String(err?.message || err?.details || ""))) {
+      authQuotaBackoffUntil = Date.now() + AUTH_QUOTA_BACKOFF_MS;
+    }
+    throw err;
+  }
+  const { userId } = index.data()!;
   const grant = grantDoc.data() as AssistantGrant | undefined;
   if (!grantIsActive(userId, grant)) {
+    grantAuthCache.delete(hash);
     sendError(res, 401, "UNAUTHORIZED", "Assistant access has expired or been revoked.");
     return null;
+  }
+  grantAuthCache.set(hash, { grant, cachedAt: Date.now() });
+  if (grantAuthCache.size > 64) {
+    const firstKey = grantAuthCache.keys().next().value;
+    if (firstKey) grantAuthCache.delete(firstKey);
   }
   if (scope && !grantAllows(userId, grant, scope)) {
     sendError(res, 403, "FORBIDDEN", `Assistant access lacks ${scope}.`);

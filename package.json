@@ -11,5 +11,8 @@
     "@modelcontextprotocol/sdk": "1.32.2",
     "firebase-admin": "^14.5.0",
     "zod": "4.6.7"
+  },
+  "devDependencies": {
+    "tsx": "^4.23.15"
   }
 }

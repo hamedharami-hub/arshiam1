@@ -39,6 +39,7 @@ vi.mock("@/lib/firestoreDataService", () => ({
   upsertTask: vi.fn(async () => true),
   subscribeFolders: () => () => {},
   subscribeTags: () => () => {},
+  subscribeContacts: () => () => {},
 }));
 vi.mock("@/lib/offlineQueue", () => ({
   enqueueOp: mocks.enqueueOp,

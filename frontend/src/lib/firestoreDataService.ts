@@ -85,6 +85,7 @@ const CACHE_KEYS = {
   tasks: (uid: string) => `tasks:all:${uid}`,
   folders: (uid: string) => `folders:all:${uid}`,
   tags: (uid: string) => `tags:all:${uid}`,
+  contacts: (uid: string) => `contacts:all:${uid}`,
   notes: (uid: string) => `notes:all:${uid}`,
   habits: (uid: string) => `habits:all:${uid}`,
   checkins: (uid: string) => `checkins:all:${uid}`,
@@ -644,6 +645,123 @@ export async function deleteTag(userId: string, tagId: string): Promise<boolean>
     return true;
   } catch (err) {
     console.warn("[FirestoreData] deleteTag error:", err);
+    return false;
+  }
+}
+
+// ==================== CONTACTS & BOT CONNECTORS ====================
+
+export interface ContactRecord {
+  id: string;
+  user_id?: string;
+  display_name: string;
+  name?: string;
+  kind?: "bot" | "human";
+  bot_id?: string | null;
+  bot_name?: string | null;
+  role?: string | null;
+  color?: string | null;
+  icon?: string | null;
+  auto_execute?: boolean;
+  auto_complete?: boolean;
+  notify_telegram?: boolean;
+  notes?: string | null;
+  created_at?: string;
+  updated_at?: string;
+}
+
+function normalizeContactRow(raw: any): ContactRecord {
+  const displayName = String(raw?.display_name || raw?.name || "بدون نام").trim();
+  const kind = raw?.kind === "bot" || Boolean(raw?.bot_id) ? "bot" : "human";
+  return {
+    ...raw,
+    id: String(raw?.id || ""),
+    display_name: displayName,
+    name: displayName,
+    kind,
+    bot_id: typeof raw?.bot_id === "string" ? raw.bot_id : null,
+    bot_name: typeof raw?.bot_name === "string" ? raw.bot_name : (kind === "bot" ? displayName : null),
+    role: typeof raw?.role === "string" ? raw.role : null,
+    color: typeof raw?.color === "string" ? raw.color : null,
+    icon: typeof raw?.icon === "string" ? raw.icon : (kind === "bot" ? "🤖" : "👤"),
+    auto_execute: typeof raw?.auto_execute === "boolean" ? raw.auto_execute : kind === "bot",
+    auto_complete: typeof raw?.auto_complete === "boolean" ? raw.auto_complete : kind === "bot",
+  };
+}
+
+function sortContactRows(items: ContactRecord[]): ContactRecord[] {
+  return [...items].sort((a, b) => {
+    const rank = (c: ContactRecord) => (c.id === "contact_human_me" ? 0 : c.kind === "human" ? 1 : 2);
+    const diff = rank(a) - rank(b);
+    if (diff !== 0) return diff;
+    return a.display_name.localeCompare(b.display_name, "fa");
+  });
+}
+
+export function subscribeContacts(
+  userId: string,
+  onUpdate: (contacts: ContactRecord[]) => void
+): () => void {
+  if (!userId) {
+    onUpdate([]);
+    return () => {};
+  }
+
+  let active = true;
+  let serial = Promise.resolve();
+  const emit = (remote?: ContactRecord[]) => {
+    serial = serial.then(async () => {
+      if (!active) return;
+      const [cached, pending] = await Promise.all([cacheGet<ContactRecord[]>(CACHE_KEYS.contacts(userId)), getPendingOps("contacts")]);
+      const items = sortContactRows(
+        reconcileRemoteRowsWithPending(remote ?? cached ?? [], cached ?? [], pending, "contacts", userId).map(normalizeContactRow),
+      );
+      if (!active) return;
+      await cacheSet(CACHE_KEYS.contacts(userId), items);
+      if (active) onUpdate(items);
+    }).catch(error => console.warn("[FirestoreData] subscribeContacts:", error));
+  };
+  emit();
+
+  try {
+    const contactsCol = collection(db, "users", userId, "contacts");
+    const unsub = onSnapshot(
+      contactsCol,
+      (snap) => {
+        const items: ContactRecord[] = [];
+        snap.forEach((d) => {
+          const data = d.data() as any;
+          if (!data?._deleting) items.push(normalizeContactRow({ id: d.id, ...data }));
+        });
+        emit(items);
+      },
+      async (err) => {
+        console.warn("[FirestoreData] subscribeContacts notice:", err?.message);
+        emit();
+      }
+    );
+    return () => { active = false; unsub(); };
+  } catch {
+    return () => { active = false; };
+  }
+}
+
+export async function upsertContact(userId: string, contact: ContactRecord): Promise<boolean> {
+  if (!userId || !contact.id) return false;
+  try {
+    const ref = doc(db, "users", userId, "contacts", contact.id);
+    const now = new Date().toISOString();
+    await setDoc(ref, {
+      ...contact,
+      name: contact.display_name,
+      user_id: userId,
+      userId,
+      updated_at: now,
+      created_at: contact.created_at || now,
+    }, { merge: true });
+    return true;
+  } catch (err) {
+    console.warn("[FirestoreData] upsertContact error:", err);
     return false;
   }
 }

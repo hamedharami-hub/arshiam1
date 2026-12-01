@@ -14,7 +14,7 @@ export function supportsTaskDeadline(_task: DeadlineTaskLike): boolean {
 }
 
 export function isTaskClosed(task: DeadlineTaskLike): boolean {
-  return task.completed === true || task.status === "done" || task.status === "wont_do";
+  return task.completed === true || task.status === "done" || task.status === "wont_do" || task.status === "archived";
 }
 
 export function isValidDeadlineDate(value: unknown): value is string {

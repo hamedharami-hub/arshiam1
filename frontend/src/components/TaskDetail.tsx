@@ -45,6 +45,7 @@ import { TaskNoteEditorDialog } from "@/components/task-detail/TaskNoteEditorDia
 import { getTaskNotes, createTaskNote, updateTaskNote, deleteTaskNote } from "@/lib/taskNotesService";
 import { TaskStepLists } from "@/components/TaskStepLists";
 import { persistTaskTagChange } from "@/lib/taskTagService";
+import { persistTaskContactAssign } from "@/lib/taskContactService";
 import { TaskSubtasksInline } from "@/components/TaskSubtasksInline";
 import { duplicateTaskCascade } from "@/lib/taskDuplicateService";
 import { isRecurringTask, advanceRecurringTask } from "@/lib/recurringTaskService";
@@ -78,11 +79,11 @@ import { Switch } from "@/components/ui/switch";
 import { pushUndo } from "@/lib/undoStack";
 import { pushDeleted, pushDeletedTask } from "@/lib/recentlyDeleted";
 import { enqueueOp, cacheGet, cacheSet } from "@/lib/offlineQueue";
-import { subscribeFolders, subscribeTags, persistTask, type TaskPersistenceStatus } from "@/lib/firestoreDataService";
+import { subscribeFolders, subscribeTags, subscribeContacts, upsertContact, persistTask, type TaskPersistenceStatus } from "@/lib/firestoreDataService";
 import { toSaveStatus } from "@/lib/saveFeedback";
 import { deleteTaskCascade } from "@/features/tasks/taskService";
 import { buildTaskChildrenMap, collectTaskDescendantIds } from "@/features/tasks/taskTree";
-import type { Task, TaskNote, ConfirmState } from "@/lib/taskTypes";
+import type { Task, TaskNote, ConfirmState, ContactItem } from "@/lib/taskTypes";
 import { clearTaskDraft, taskPatch, writeTaskDraft } from "@/lib/taskDraft";
 import { getCurrentTaskLocation, taskLocationErrorMessage } from "@/lib/taskLocation";
 import { extractTasksFromCache } from "@/features/tasks/taskCache";
@@ -152,6 +153,8 @@ export const TaskDetail = forwardRef<TaskDetailHandle, {
   const [folders, setFolders] = useState<{ id: string; name: string; parent_id: string | null; color: string | null }[]>([]);
   const [tags, setTags] = useState<{ id: string; name: string; color: string | null }[]>([]);
   const [taskTagIds, setTaskTagIds] = useState<string[]>([]);
+  const [contacts, setContacts] = useState<ContactItem[]>([]);
+  const [assignedContactId, setAssignedContactId] = useState<string | null>(task.assignee_contact_id ?? null);
   const pendingTagChangesRef = useRef(new Set<string>());
 
   const isScheduled = readSchedule(t).kind !== "none" || !!t.reminder_at || !!t.recurrence_rule;
@@ -232,6 +235,7 @@ export const TaskDetail = forwardRef<TaskDetailHandle, {
       }
     } catch { /* corrupted drafts are ignored */ }
     setT(restored);
+    setAssignedContactId(restored.assignee_contact_id ?? null);
     setShowSubtasks(false);
     latestTaskRef.current = restored;
     savedTaskRef.current = task;
@@ -246,6 +250,7 @@ export const TaskDetail = forwardRef<TaskDetailHandle, {
     savedTaskRef.current = task;
     latestTaskRef.current = task;
     setT(task);
+    setAssignedContactId(task.assignee_contact_id ?? null);
   }, [task]);
 
   useEffect(() => { latestTaskRef.current = t; }, [t]);
@@ -289,9 +294,10 @@ export const TaskDetail = forwardRef<TaskDetailHandle, {
   useEffect(() => {
     let cancelled = false;
     (async () => {
-      const [loadedNotes, tagsRes, subRes, stepListsRes, attachRes, outcomesRes] = await Promise.all([
+      const [loadedNotes, tagsRes, contactsRes, subRes, stepListsRes, attachRes, outcomesRes] = await Promise.all([
         getTaskNotes(task.id, user ? user.id : ""),
         firebaseStore.from("task_tags").select("tag_id").eq("task_id", task.id),
+        firebaseStore.from("task_contacts").select("contact_id").eq("task_id", task.id),
         firebaseStore.from("tasks").select("*").eq("parent_id", task.id),
         firebaseStore.from("task_step_lists").select("id", { count: "exact", head: true }).eq("task_id", task.id),
         Promise.all([
@@ -315,6 +321,8 @@ export const TaskDetail = forwardRef<TaskDetailHandle, {
       });
       if (loadedNotes.length > 0) setShowNotes(true);
       setTaskTagIds((tagsRes.data || []).map((r: any) => r.tag_id));
+      const linkedCid = (contactsRes.data || [])[0]?.contact_id ?? task.assignee_contact_id ?? null;
+      setAssignedContactId(linkedCid);
 
       let subs = (subRes.data || []) as Array<{ id: string; title: string; completed: boolean; position: number }>;
       if (user) {
@@ -365,6 +373,7 @@ export const TaskDetail = forwardRef<TaskDetailHandle, {
   useEffect(() => {
     setFolders([]);
     setTags([]);
+    setContacts([]);
     setAllTasks([]);
     if (!user?.id) return;
     let active = true;
@@ -375,6 +384,9 @@ export const TaskDetail = forwardRef<TaskDetailHandle, {
     });
     const unsubscribeTags = subscribeTags(user.id, (items) => {
       if (active) setTags(items);
+    });
+    const unsubscribeContacts = subscribeContacts(user.id, (items) => {
+      if (active) setContacts(items);
     });
     void cacheGet<unknown>(`tasks:all:${user.id}`).then((raw) => {
       const cached = extractTasksFromCache(raw);
@@ -389,6 +401,7 @@ export const TaskDetail = forwardRef<TaskDetailHandle, {
       active = false;
       unsubscribeFolders();
       unsubscribeTags();
+      unsubscribeContacts();
     };
   }, [user?.id]);
 
@@ -859,10 +872,14 @@ export const TaskDetail = forwardRef<TaskDetailHandle, {
     if (nextCompleted) {
       awardTaskWatering(t.title || T("تسک", "Task"), Boolean(t.parent_id));
     }
+    const isBotTask = Boolean(t.bot_exec_mode || t.bot_run_status);
     void save({
       completed: nextCompleted,
       status: nextCompleted ? "done" : "todo",
       completed_at: nextCompleted ? new Date().toISOString() : null,
+      ...(!nextCompleted && isBotTask
+        ? { bot_run_status: "idle" as const, bot_last_error: null, waiting_reason: null }
+        : {}),
     });
   };
 
@@ -1307,41 +1324,146 @@ export const TaskDetail = forwardRef<TaskDetailHandle, {
     }, 50);
   };
 
+  const assignContact = async (contactId: string | null) => {
+    if (!user || !canEdit) return;
+    const contact = contactId ? contacts.find((c) => c.id === contactId) : null;
+    setAssignedContactId(contactId);
+    const isBot = Boolean(contact && (contact.kind === "bot" || contact.bot_id));
+    await save({
+      assignee_contact_id: contactId,
+      bot_exec_mode: isBot ? (t.bot_exec_mode || (contact?.auto_execute !== false ? "auto" : "manual")) : null,
+      bot_auto_complete: isBot ? (typeof t.bot_auto_complete === "boolean" ? t.bot_auto_complete : (contact?.auto_complete !== false)) : null,
+      ...(isBot ? { bot_run_status: "idle" as const, bot_last_error: null } : { bot_run_status: null }),
+    });
+    await persistTaskContactAssign(user.id, t.id, contactId);
+  };
+
+  const createContactAndAssign = async (displayName: string) => {
+    if (!user || !canEdit) return;
+    const id = `contact_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+    const item: ContactItem = {
+      id,
+      user_id: user.id,
+      display_name: displayName,
+      name: displayName,
+      kind: "human",
+      icon: "👤",
+      color: "#0ea5e9",
+      auto_execute: false,
+      auto_complete: false,
+    };
+    const ok = await upsertContact(user.id, item);
+    if (ok) {
+      setContacts((prev) => [...prev.filter((c) => c.id !== id), item]);
+      await assignContact(id);
+    }
+  };
+
+  const assignedContact = useMemo(
+    () => contacts.find((c) => c.id === (assignedContactId ?? t.assignee_contact_id ?? "")) ?? null,
+    [contacts, assignedContactId, t.assignee_contact_id],
+  );
+
   const topControls = (
-    <TaskMetaBar
-      t={t}
-      canEdit={canEdit}
-      isOwner={isOwner}
-      isEn={isEn}
-      folders={folders}
-      folderName={folderName}
-      goals={availableGoals}
-      panel={metaPanel}
-      setPanel={setMetaPanel}
-      isScheduled={isScheduled}
-      scheduleLabel={scheduleLabel}
-      taskTagIds={taskTagIds}
-      tags={tags}
-      toggleTag={toggleTag}
-      createTagAndAssign={createTagAndAssign}
-      createFolderAndAssign={createFolderAndAssign}
-      save={save}
-      postpone={postpone}
-      T={T}
-      showFolderCreate={showFolderCreate}
-      setShowFolderCreate={setShowFolderCreate}
-      newFolderName={newFolderName}
-      setNewFolderName={setNewFolderName}
-      newFolderColor={newFolderColor}
-      setNewFolderColor={setNewFolderColor}
-      showTagCreate={showTagCreate}
-      setShowTagCreate={setShowTagCreate}
-      newTagName={newTagName}
-      setNewTagName={setNewTagName}
-      newTagColor={newTagColor}
-      setNewTagColor={setNewTagColor}
-      TAG_COLORS={TAG_COLORS}
-    />
+    <>
+      <TaskMetaBar
+        t={t}
+        canEdit={canEdit}
+        isOwner={isOwner}
+        isEn={isEn}
+        folders={folders}
+        folderName={folderName}
+        goals={availableGoals}
+        panel={metaPanel}
+        setPanel={setMetaPanel}
+        isScheduled={isScheduled}
+        scheduleLabel={scheduleLabel}
+        taskTagIds={taskTagIds}
+        tags={tags}
+        toggleTag={toggleTag}
+        createTagAndAssign={createTagAndAssign}
+        createFolderAndAssign={createFolderAndAssign}
+        save={save}
+        postpone={postpone}
+        T={T}
+        showFolderCreate={showFolderCreate}
+        setShowFolderCreate={setShowFolderCreate}
+        newFolderName={newFolderName}
+        setNewFolderName={setNewFolderName}
+        newFolderColor={newFolderColor}
+        setNewFolderColor={setNewFolderColor}
+        showTagCreate={showTagCreate}
+        setShowTagCreate={setShowTagCreate}
+        newTagName={newTagName}
+        setNewTagName={setNewTagName}
+        newTagColor={newTagColor}
+        setNewTagColor={setNewTagColor}
+        TAG_COLORS={TAG_COLORS}
+        contacts={contacts}
+        assignedContactId={assignedContactId}
+        assignContact={assignContact}
+        createContactAndAssign={createContactAndAssign}
+      />
+      {assignedContact && (assignedContact.kind === "bot" || assignedContact.bot_id) && (
+        <div
+          className="mx-1 mt-1.5 rounded-lg border border-primary/25 bg-primary/5 px-3 py-2 text-xs"
+          data-testid="task-bot-connector-banner"
+        >
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-1.5 font-medium text-foreground">
+              <span>{assignedContact.icon || "🤖"}</span>
+              <span>{assignedContact.display_name}</span>
+              <span className="rounded bg-primary/15 px-1.5 py-0.5 text-[10px] text-primary">
+                {t.bot_run_status === "running"
+                  ? T("در حال اجرا توسط ربات…", "Running…")
+                  : t.bot_run_status === "done" && !t.completed && t.status === "waiting"
+                    ? T("منتظر پاسخ یا تأیید شما", "Waiting for your reply")
+                    : t.bot_run_status === "done"
+                      ? T("تکمیل‌شده توسط ربات", "Done by bot")
+                      : t.bot_run_status === "error"
+                        ? T("خطا در اجرا", "Run error")
+                        : t.bot_run_status === "queued"
+                          ? T("در صف اجرا", "Queued")
+                          : (t.bot_exec_mode ?? "auto") === "auto"
+                            ? T("آماده اجرای خودکار", "Ready for auto-run")
+                            : T("حالت دستی", "Manual mode")}
+              </span>
+            </div>
+            <div className="flex items-center gap-3">
+              <label className="flex items-center gap-1.5 text-[11px] text-muted-foreground">
+                <span>{T("اجرای خودکار", "Auto-run")}</span>
+                <Switch
+                  checked={(t.bot_exec_mode ?? "auto") === "auto"}
+                  disabled={!canEdit}
+                  onCheckedChange={(v) => save({ bot_exec_mode: v ? "auto" : "manual" })}
+                />
+              </label>
+              <label className="flex items-center gap-1.5 text-[11px] text-muted-foreground">
+                <span>{T("تیک مستقیم", "Direct tick")}</span>
+                <Switch
+                  checked={t.bot_auto_complete ?? assignedContact.auto_complete ?? true}
+                  disabled={!canEdit}
+                  onCheckedChange={(v) => save({ bot_auto_complete: Boolean(v) })}
+                />
+              </label>
+            </div>
+          </div>
+          {!t.completed && t.status === "waiting" && t.waiting_reason && (
+            <p className="mt-1.5 text-[11px] font-medium text-amber-600 dark:text-amber-400">
+              ⏸️ {t.waiting_reason}
+            </p>
+          )}
+          {t.bot_last_summary && (
+            <p className="mt-1.5 line-clamp-3 whitespace-pre-wrap text-[11px] leading-relaxed text-muted-foreground">
+              {t.bot_last_summary}
+            </p>
+          )}
+          {t.bot_last_error && (
+            <p className="mt-1 text-[11px] text-destructive">{t.bot_last_error}</p>
+          )}
+        </div>
+      )}
+    </>
   );
 
 

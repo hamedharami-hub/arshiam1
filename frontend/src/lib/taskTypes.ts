@@ -1,7 +1,7 @@
 import type { Priority } from "@/lib/priority";
 import type { RecurrenceRule } from "@/lib/recurrence";
 
-export type TaskStatus = "todo" | "in_progress" | "waiting" | "done" | "wont_do";
+export type TaskStatus = "todo" | "in_progress" | "waiting" | "done" | "wont_do" | "archived";
 
 export type ReminderMode = "once" | "until_ack" | "count";
 export type ReminderImportance = "normal" | "important";
@@ -96,8 +96,39 @@ export type Task = {
   created_at?: string;
   updated_at?: string;
   position?: number | null;
+  /** Assigned contact/bot connector ID (`users/{uid}/contacts/{id}`). */
+  assignee_contact_id?: string | null;
+  /** Bot execution mode for tasks assigned to a bot contact. */
+  bot_exec_mode?: "auto" | "manual" | null;
+  /** Whether the bot ticks the task completed directly after running. */
+  bot_auto_complete?: boolean | null;
+  bot_run_status?: "idle" | "queued" | "running" | "done" | "error" | null;
+  bot_last_run_at?: string | null;
+  bot_last_run_id?: string | null;
+  bot_last_summary?: string | null;
+  bot_last_error?: string | null;
+  bot_thread_id?: string | null;
   // transient UI state for deleted-task grace period
   _graceUntil?: number;
+};
+
+export type ContactItem = {
+  id: string;
+  user_id?: string;
+  display_name: string;
+  name?: string;
+  kind?: "bot" | "human";
+  bot_id?: string | null;
+  bot_name?: string | null;
+  role?: string | null;
+  color?: string | null;
+  icon?: string | null;
+  auto_execute?: boolean;
+  auto_complete?: boolean;
+  notify_telegram?: boolean;
+  notes?: string | null;
+  created_at?: string;
+  updated_at?: string;
 };
 
 export type TaskTemplate = {

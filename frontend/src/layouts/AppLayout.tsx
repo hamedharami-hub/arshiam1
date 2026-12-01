@@ -128,15 +128,32 @@ export default function AppLayout() {
     applyTheme(stored);
     setTheme(getBaseTheme(stored));
   }, [setTheme]);
+  const isTgEmbed = (() => {
+    try {
+      const q = new URLSearchParams(loc.search);
+      if (q.get("tg_embed") === "1") {
+        sessionStorage.setItem("arshnaz_tg_embed", "1");
+        return true;
+      }
+      if (q.get("tg_embed") === "0") {
+        sessionStorage.removeItem("arshnaz_tg_embed");
+        return false;
+      }
+      return sessionStorage.getItem("arshnaz_tg_embed") === "1";
+    } catch {
+      return false;
+    }
+  })();
+
   const device = useDeviceFormFactor();
-  const showMobileBottomBar = shouldShowBottomNavigation(device);
+  const showMobileBottomBar = !isTgEmbed && shouldShowBottomNavigation(device);
 
   const { sidebarPosition } = useSidebarPosition();
   const isRtl = !isEn;
   const isSidebarLeft = sidebarPosition === "left";
 
   const desktopDefaultOpen =
-    typeof window !== "undefined" && window.innerWidth >= 1024;
+    !isTgEmbed && typeof window !== "undefined" && window.innerWidth >= 1024;
 
   const isTaskPage =
     loc.pathname.startsWith("/app/new/task") ||
@@ -149,8 +166,8 @@ export default function AppLayout() {
         {isEn ? "Skip to main content" : "رفتن به محتوای اصلی"}
       </a>
       <div className="sr-only" role="status" aria-live="polite" aria-atomic="true">{routeAnnouncement}</div>
-      <div className="app-shell min-h-screen flex w-full bg-background" dir="ltr">
-        <AppSidebar className={isSidebarLeft ? "order-1" : "order-2"} />
+      <div className="app-shell min-h-screen flex w-full bg-background" dir="ltr" data-tg-embed={isTgEmbed ? "1" : undefined}>
+        {!isTgEmbed && <AppSidebar className={isSidebarLeft ? "order-1" : "order-2"} />}
         <div
           className={cn(
             "flex-1 flex flex-col min-w-0",
@@ -218,7 +235,7 @@ export default function AppLayout() {
         <AIPanel open={aiOpen} onOpenChange={setAiOpen} />
         <OfflineIndicator />
         <FocusRuntime />
-        <InstallPrompt />
+        {!isTgEmbed && <InstallPrompt />}
         {isAndroid() ? <AndroidGestures /> : !Capacitor.isNativePlatform() ? <><EdgeSwipeHandler /><SwipeNavigator /></> : null}
         <RemindersRunner />
         {isAndroid() ? <AndroidTaskSync /> : null}
@@ -226,8 +243,8 @@ export default function AppLayout() {
         <CommandPalette />
         <QuickCaptureDialog />
         <KeyboardShortcutsDialog />
-        <BottomTabBar />
-        <Onboarding />
+        {!isTgEmbed && <BottomTabBar />}
+        {!isTgEmbed && <Onboarding />}
         <SelectionActionToolbar />
       </div>
     </SidebarProvider>

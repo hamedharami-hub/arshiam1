@@ -171,11 +171,14 @@ export async function advanceRecurringTask(
 
   const updatedDescription = resetDescriptionCheckboxes(task.description);
 
+  const isBotRoot = Boolean(task.bot_exec_mode || task.bot_run_status);
   const taskPatch: Partial<Task> & { id: string } = {
     id: task.id,
     completed: false,
     status: "todo",
     completed_at: null,
+    waiting_reason: null,
+    ...(isBotRoot ? { bot_run_status: "idle" as const, bot_last_error: null } : {}),
     // The next occurrence keeps the same kind of schedule (period, day or exact time).
     ...schedulePatch(nextSchedule(schedule, nextDate, nextDueDateStr, isAllDay, calendarDaysShift, settings), settings),
     reminder_at: nextReminderIso,
@@ -239,11 +242,14 @@ export async function advanceRecurringTask(
     };
     collectOwned(task.id);
     for (const sub of plainSubtasks) {
+      const isBotSub = Boolean(sub.bot_exec_mode || sub.bot_run_status);
       const subPatch: Partial<Task> & { id: string } = {
         id: sub.id,
         completed: false,
         status: "todo",
         completed_at: null,
+        waiting_reason: null,
+        ...(isBotSub ? { bot_run_status: "idle" as const, bot_last_error: null } : {}),
         description: resetDescriptionCheckboxes(sub.description),
         updated_at: new Date().toISOString(),
       };
