@@ -99,6 +99,10 @@ changed_in_manifest() {
     [ -e "$path" ] || die "listed file does not exist: $path (${file#$ROOT/})"
     path_changed "$path" && printf '%s\n' "$path"
   done < <(list_paths "$file")
+  # The while loop's exit status is the last path_changed result; when the
+  # manifest's last file is unchanged that is 1, and under `set -e` it
+  # silently aborted deploy (hit on 2026-12-02). Callers use stdout only.
+  return 0
 }
 
 assert_on_branch() {
@@ -237,12 +241,22 @@ EOS
 }
 
 run_targeted_tests() {
-  local tests=() path
+  # Frontend tests run under the default vitest config (include: src/**);
+  # api/*.test.ts files only match the API config, so they run separately.
+  # Before this split, a manifest whose only test was an API test made the
+  # frontend run report "No test files found" and abort the release
+  # (hit on 2026-12-02).
+  local fe_tests=() api_tests=() path
   while IFS= read -r path; do
-    case "$path" in *.test.ts|*.test.tsx) tests+=("$path") ;; esac
+    case "$path" in
+      frontend/*.test.ts|frontend/*.test.tsx) fe_tests+=("${path#frontend/}") ;;
+      api/*.test.ts|api/*.test.tsx) api_tests+=("$path") ;;
+      *.test.ts|*.test.tsx) fe_tests+=("$path") ;;
+    esac
   done < <(app_paths)
-  if [ "${#tests[@]}" -eq 0 ]; then warn "no test files in the app manifest"; return 0; fi
-  ( cd frontend && npx vitest run "${tests[@]#frontend/}" )
+  if [ "${#fe_tests[@]}" -eq 0 ] && [ "${#api_tests[@]}" -eq 0 ]; then warn "no test files in the app manifest"; return 0; fi
+  if [ "${#fe_tests[@]}" -gt 0 ]; then ( cd frontend && npx vitest run "${fe_tests[@]}" ); fi
+  if [ "${#api_tests[@]}" -gt 0 ]; then ( cd frontend && npx vitest run --config vitest.api.config.ts "${api_tests[@]}" ); fi
 }
 
 cmd_check() {

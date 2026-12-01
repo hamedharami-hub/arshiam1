@@ -1,31 +1,8 @@
-# ARSHNAZ release allowlist — Release 2 (2026-12-01): Agent API completion package.
-# Ships the previously-uncommitted agent API / contacts / habits-steps-tags work
-# (snapshot 4f2fca1) plus the API completion (b6a8370): calendar event GET/DELETE,
-# archived status, OpenAPI for deletes+contacts+assignment, parent_id/assignee.
-# Bug-fix release shipped separately first (3ae797e). README.md deliberately excluded.
+# ARSHNAZ release allowlist — Release 3 (2026-12-02): updated_after incremental
+# list filter for the agent API (tasks + folders). Pushes the updated_at filter
+# into the Firestore query so list calls read only changed documents — fixes
+# the free daily read-quota exhaustion of 2026-12-02. No frontend changes;
+# behaviour without the new query parameter is unchanged.
 
 api/_lib/agentApi.ts
-api/_lib/assistantAccess.ts
-api/_lib/response.ts
-api/_lib/taskInput.ts
-api/agentApi.bridge.test.ts
-api/agentApi.completion.test.ts
-api/agentApi.habits.test.ts
-api/agentApi.plan.test.ts
-api/agentSchema.test.ts
-frontend/public/agent-openapi.json
-frontend/src/components/TaskDetail.tsx
-frontend/src/components/task-detail/TaskMetaBar.tsx
-frontend/src/layouts/AppLayout.tsx
-frontend/src/lib/firestoreDataService.ts
-frontend/src/lib/planCascade.ts
-frontend/src/lib/recurringTaskService.ts
-frontend/src/lib/taskContactService.ts
-frontend/src/lib/taskDeadline.ts
-frontend/src/lib/taskDraft.ts
-frontend/src/lib/taskDuplicateService.ts
-frontend/src/lib/taskTypes.ts
-frontend/src/pages/NewTaskView.folderContext.test.tsx
-frontend/src/pages/settings/AssistantAccessSettings.tsx
-package-lock.json
-package.json
+api/agentApi.updatedAfter.test.ts
